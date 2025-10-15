@@ -1,8 +1,9 @@
-use axum::{extract::Query, response::IntoResponse, routing::get, Json, Router};
-use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
-
+use axum::{Json, Router, extract::Query, response::IntoResponse, routing::get};
+use dotenv::dotenv;
 use redis::AsyncCommands;
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::net::SocketAddr;
 
 // lib
 use code_kata_bitonic_sequence_rust::get_bitonic_sequence;
@@ -23,27 +24,31 @@ struct BitonicResponse {
 
 //return function
 async fn bitonic_handler(Query(params): Query<Params>) -> impl IntoResponse {
-    
+    let redis_url = env::var("REDIS_URL").expect("REDIS_URL must be set");
+
     //TODO Maybe use proxy, and create a singleton connection?
 
     //Check Redis connection
-    let mut conn = redis::Client::open("redis://127.0.0.1:6379/")
+    let mut conn = redis::Client::open(redis_url)
         .unwrap()
         .get_multiplexed_async_connection()
         .await
         .unwrap();
-    
+
     //Create a unique key for the parameters
     //TODO:  create a TTL?
     let key = format!("bitonic:{}:{}:{}", params.n, params.l, params.r);
-    
+
     //Check if the result is already cached
     let result: redis::RedisResult<Option<String>> = conn.get(&key).await;
 
     if let Ok(Some(cached)) = result {
         println!("Result already cached on Redis. Key: {:?}", key);
         let result: Vec<i32> = serde_json::from_str(&cached).unwrap();
-        return Json(BitonicResponse { input: params, result });
+        return Json(BitonicResponse {
+            input: params,
+            result,
+        });
     }
 
     //Compute the result if not cached
@@ -57,12 +62,17 @@ async fn bitonic_handler(Query(params): Query<Params>) -> impl IntoResponse {
     println!("Saved on Redis. Key: {:?}", key);
     println!("Solution: {:?}", result);
 
-    Json(BitonicResponse { input: params, result })
+    Json(BitonicResponse {
+        input: params,
+        result,
+    })
 }
 
 //list all cached results
 async fn cache_list_handler() -> impl IntoResponse {
-    let mut conn = redis::Client::open("redis://127.0.0.1:6379/")
+    let redis_url = env::var("REDIS_URL").expect("REDIS_URL must be set");
+
+    let mut conn = redis::Client::open(redis_url)
         .unwrap()
         .get_multiplexed_async_connection()
         .await
@@ -71,7 +81,7 @@ async fn cache_list_handler() -> impl IntoResponse {
     let keys: Vec<String> = conn.keys("bitonic:*").await.unwrap_or_default();
 
     let mut results = Vec::new();
-    
+
     for key in keys {
         let result: redis::RedisResult<Option<String>> = conn.get(&key).await;
 
@@ -85,15 +95,16 @@ async fn cache_list_handler() -> impl IntoResponse {
 
 #[tokio::main]
 async fn main() {
-    
+    dotenv().ok();
+
     let app = Router::new()
-    .route("/bitonic", get(bitonic_handler))
-    .route("/bitonic/cache", get(cache_list_handler));
+        .route("/bitonic", get(bitonic_handler))
+        .route("/bitonic/cache", get(cache_list_handler));
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 3000));
     println!("Server running at http://{}/bitonic", addr);
-    //
+
     axum::serve(tokio::net::TcpListener::bind(addr).await.unwrap(), app)
-    .await
-    .unwrap();
+        .await
+        .unwrap();
 }
